@@ -1,0 +1,80 @@
+# ---------------------------------------------------------------------------
+#  nginx для схемы VLESS+Reality «свой реальный сайт как dest»
+#  Домен: savilovoa.me
+#
+#  Роль этого конфига: nginx — это ОРИГИН сайта, к которому Reality
+#  проксирует TLS-handshake. Наружу он НЕ смотрит, слушает только 127.0.0.1:8443.
+#  Xray/Reality занимает публичный 443 и указывает dest = 127.0.0.1:8443.
+#
+#  Итог: обычный посетитель по https://savilovoa.me попадает на Reality,
+#  тот ретранслирует в nginx, и человек видит этот сайт. Клиент Reality
+#  с правильными ключами — уходит в прокси.
+# ---------------------------------------------------------------------------
+
+# --- ACME (Let's Encrypt webroot) + редирект на HTTPS на порту 80 ---
+server {
+    listen 80;
+    listen [::]:80;
+    server_name savilovoa.me;
+
+    location /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+    }
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+# --- Origin сайта как Reality-dest (только localhost) ---
+server {
+    # Если nginx >= 1.25: уберите "http2" отсюда и добавьте ниже "http2 on;"
+    listen 127.0.0.1:8443 ssl http2;
+    # http2 on;
+
+    server_name savilovoa.me;
+
+    ssl_certificate     /etc/letsencrypt/live/savilovoa.me/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/savilovoa.me/privkey.pem;
+
+    # Reality требует TLS 1.3 (+ ALPN h2). TLS 1.2 не включаем.
+    ssl_protocols TLSv1.3;
+    ssl_prefer_server_ciphers off;
+    ssl_session_tickets off;
+
+    root /var/www/site;
+    index index.html;
+
+    # Служебные файлы не отдаём наружу.
+    location ^~ /deploy/ { deny all; return 404; }
+    location ~ /\.(?!well-known) { deny all; return 404; }
+
+    # Кэш статики.
+    location /assets/ {
+        expires 7d;
+        add_header Cache-Control "public, max-age=604800, immutable";
+        try_files $uri =404;
+    }
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+
+    # Безопасные заголовки.
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header X-Frame-Options "SAMEORIGIN" always;
+
+    # Сжатие.
+    gzip on;
+    gzip_comp_level 5;
+    gzip_min_length 512;
+    gzip_types text/css application/javascript image/svg+xml text/plain application/json;
+
+    access_log /var/log/nginx/site.access.log;
+    error_log  /var/log/nginx/site.error.log;
+}
+
+# Если позже понадобится www.savilovoa.me — добавьте A/CNAME-запись, включите
+# домен в сертификат (certbot -d savilovoa.me -d www.savilovoa.me) и пропишите
+# его и здесь (server_name), и в serverNames в конфиге Xray. Иначе SNI/сертификат
+# разойдутся.
